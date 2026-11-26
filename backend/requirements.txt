@@ -1,0 +1,11 @@
+fastapi>=0.115
+uvicorn[standard]
+python-multipart
+tensorflow==2.21.0
+tensorflow-hub
+setuptools<81
+opencv-python-headless
+numpy
+soundfile
+imageio-ffmpeg
+huggingface_hub

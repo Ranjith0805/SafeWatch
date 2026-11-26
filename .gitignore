@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+.env
+.pytest_cache/
+
+# Dataset and big training files (never push these)
+ml/data/
+ml/artifacts/features.npy
+ml/artifacts/labels.npy
+
+# Node (frontend, later)
+node_modules/
+dist/
+
+ml/artifacts/*.npy
+ml/artifacts/*.npz
+*.keras
+*.h5
+*.zip
+*.mp4
