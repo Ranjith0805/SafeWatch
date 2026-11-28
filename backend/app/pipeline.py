@@ -13,18 +13,26 @@ from .models import brain
 
 
 def _read_video(path):
+    """Read frames, keeping at most READ_FPS per second, shrunk to READ_WIDTH (saves memory)."""
     cap = cv2.VideoCapture(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
-    frames = []
+    step = max(1, int(round(fps / C.READ_FPS)))
+    limit = int(C.MAX_SECONDS * fps) if C.MAX_SECONDS > 0 else None
+    frames, i = [], 0
     while True:
         ok, f = cap.read()
-        if not ok:
+        if not ok or (limit and i >= limit):
             break
-        frames.append(f)
+        if i % step == 0:
+            h, w = f.shape[:2]
+            if w > C.READ_WIDTH:
+                f = cv2.resize(f, (C.READ_WIDTH, int(h * C.READ_WIDTH / w)), interpolation=cv2.INTER_AREA)
+            frames.append(f)
+        i += 1
     cap.release()
     if not frames:
         raise ValueError("Could not read any frames from this video.")
-    return frames, float(fps)
+    return frames, float(fps) / step
 
 
 def _audio_wave(path):

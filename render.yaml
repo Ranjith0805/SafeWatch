@@ -1,0 +1,9 @@
+# Render Blueprint: one free web service running the lite SafeWatch API
+services:
+  - type: web
+    name: safewatch-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile.render
+    dockerContext: ./backend
+    healthCheckPath: /health

@@ -21,3 +21,4 @@ ml/artifacts/*.npz
 *.h5
 *.zip
 *.mp4
+*.tflite

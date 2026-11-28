@@ -1,8 +1,13 @@
-"""Loads the 'brain' once at startup: MobileNetV2 (eyes), our Bi-LSTM, and YAMNet (ears)."""
+"""Loads the 'brain' once at startup: MobileNetV2 (eyes), our Bi-LSTM, and YAMNet (ears).
+
+Two modes:
+  full (default)  TensorFlow + Keras model + YAMNet audio. Used on your laptop.
+  lite (USE_LITE=1)  two small TFLite files run by LiteRT, no TensorFlow, video only.
+                     Fits free hosting with 512 MB memory (Render).
+"""
 import csv
 import logging
 import numpy as np
-import tensorflow as tf
 from . import config as C
 
 log = logging.getLogger("safewatch")
@@ -19,9 +24,26 @@ class Brain:
         self.yamnet = None
         self.danger_idx, self.class_names = [], []
         self.model_source = None
+        self.mode = "full"
 
     # ---------- loading ----------
+    def _fetch(self, name):
+        """Local file in models/, else download it from the Hugging Face model repo."""
+        local = C.MODEL_PATH.parent / name
+        if local.exists():
+            self.model_source = "local"
+            return str(local)
+        if not C.HF_MODEL_REPO:
+            raise FileNotFoundError(f"{local} missing and HF_MODEL_REPO not set")
+        from huggingface_hub import hf_hub_download
+        log.info("Downloading %s from Hugging Face repo %s", name, C.HF_MODEL_REPO)
+        self.model_source = f"huggingface:{C.HF_MODEL_REPO}"
+        return hf_hub_download(C.HF_MODEL_REPO, name)
+
     def load(self):
+        if C.USE_LITE:
+            return self._load_lite()
+        import tensorflow as tf
         cnn = tf.keras.applications.MobileNetV2(include_top=False, weights="imagenet",
                                                 pooling="avg", input_shape=(C.IMG, C.IMG, 3))
         cnn.trainable = False
@@ -55,6 +77,28 @@ class Brain:
                 log.warning("YAMNet unavailable (%s). Running video-only.", e)
                 self.yamnet = None
 
+    def _load_lite(self):
+        from ai_edge_litert.interpreter import Interpreter
+        self.mode = "lite"
+
+        def interp(name):
+            it = Interpreter(model_path=self._fetch(name), num_threads=C.LITE_THREADS)
+            it.allocate_tensors()
+            return it, it.get_input_details()[0]["index"], it.get_output_details()[0]["index"]
+
+        eyes, e_in, e_out = interp("mobilenet_features.tflite")
+        mem, m_in, m_out = interp("violence_bilstm.tflite")
+
+        def run(it, i, o, x):
+            it.set_tensor(i, x[None].astype(np.float32))
+            it.invoke()
+            return it.get_tensor(o)[0]
+
+        self.cnn = lambda batch: np.stack([run(eyes, e_in, e_out, img) for img in batch])
+        self.lstm = lambda seqs: np.array([run(mem, m_in, m_out, s) for s in seqs]).ravel()
+        self.yamnet = None
+        log.info("Lite brain loaded (TFLite, video only)")
+
     @property
     def ready(self):
         return self.lstm is not None
@@ -62,10 +106,14 @@ class Brain:
     # ---------- inference ----------
     def embed_frames(self, rgb: np.ndarray) -> np.ndarray:
         """(N, 224, 224, 3) uint8 -> (N, 1280) features, in batches of 64."""
+        if self.mode == "lite":
+            return self.cnn(rgb)
         return np.concatenate([self.cnn(rgb[b:b + 64]).numpy() for b in range(0, len(rgb), 64)])
 
     def predict_sequences(self, seqs: np.ndarray) -> np.ndarray:
         """(W, 16, 1280) -> (W,) violence probability."""
+        if self.mode == "lite":
+            return self.lstm(seqs)
         return self.lstm.predict(seqs, verbose=0).ravel()
 
     def audio_danger(self, wave: np.ndarray):
