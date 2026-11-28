@@ -1,70 +1,94 @@
 # SafeWatch – AI Violence Detection for CCTV
 
-Full-stack AI system that watches CCTV footage and raises an alarm when violence happens, using **video** (what people are doing) and **audio** (screams, glass breaking, gunshots).
+Full-stack deep learning system that watches CCTV footage and flags violence. Upload a clip or use a live camera; the AI scores every second of video and raises an alarm only when the violence is sustained.
+
+**Live demo:** https://safe-watch-sigma.vercel.app
+**API docs:** https://safewatch-api-5ztz.onrender.com/docs
+**Model weights:** https://huggingface.co/ranjith9676/safewatch-model
 
 > Deep Learning project · B.Tech CSE · Amity University Rajasthan
+> The free API server sleeps after 15 idle minutes; the first request takes about a minute to wake it.
+
+## Features
+- Analyse an uploaded video: verdict (NORMAL / WARNING / ALARM), second-by-second timeline, incident log, siren
+- Live camera mode (browser webcam, scored every few seconds)
+- Sign up / sign in, with every analysis saved to a personal History (Supabase, row-level security)
+- Full model (TensorFlow + YAMNet audio) for local use, lite TFLite model for free cloud hosting
 
 ## Architecture
 ```
- ┌──────────────┐   video / webcam    ┌──────────────────────────┐
- │  Frontend    │ ──────────────────▶ │  Backend API (FastAPI)   │
- │  React       │ ◀────────────────── │  the "brain"             │
- │  (Vercel)    │  scores + alarm     │  (Hugging Face Spaces)   │
- └──────────────┘                     └────────────┬─────────────┘
-                                                   │
-                     ┌─────────────────────────────┼─────────────────────────┐
-                     ▼                             ▼                         ▼
-           MobileNetV2 (frames →         Bi-LSTM (16 frames →        YAMNet (audio →
-           1280 features each)           violence probability)       danger-sound score)
-                                                   │
-                                          Alarm rule (fusion over time)
+ ┌──────────────────┐   video / frames   ┌───────────────────────────┐
+ │  Frontend        │ ─────────────────▶ │  Backend API (FastAPI)    │
+ │  React + Vite    │ ◀───────────────── │  Docker on Render         │
+ │  Tailwind        │   scores, verdict  │  loads model from HF Hub  │
+ │  (Vercel)        │                    └─────────────┬─────────────┘
+ └────────┬─────────┘                                  │
+          │ login + history                            ▼
+          ▼                          MobileNetV2 → Bi-LSTM → alarm rule
+ ┌──────────────────┐                (+ YAMNet audio in full mode)
+ │  Supabase        │
+ │  Auth + Postgres │
+ └──────────────────┘
 ```
 
 ## How the AI works
-1. **Eyes:** 16 frames from every 4-second window → **MobileNetV2** (pretrained on ImageNet, frozen) → 1,280 features per frame.
+1. **Eyes:** 16 frames from every 4-second window → **MobileNetV2** (ImageNet, frozen) → 1,280 features per frame.
 2. **Motion:** a **Bidirectional LSTM** reads the 16 feature vectors in order and learns motion patterns (punch, push, fall) → violence probability.
-3. **Ears:** **YAMNet** (trained on 2M AudioSet clips) scores danger sounds: screaming, shouting, glass breaking, gunshots.
-4. **Alarm rule:** visual ≥ 0.80 for 3 windows in a row, **or** visual ≥ 0.60 + audio ≥ 0.30 for 2 windows → ALARM. One noisy second can't trigger it.
+3. **Ears (full mode):** **YAMNet** scores danger sounds such as screaming, glass breaking and gunshots.
+4. **Alarm rule:** visual ≥ 0.80 for 3 windows in a row, **or** visual ≥ 0.60 with audio ≥ 0.30 for 2 windows → ALARM. Visual ≥ 0.50 → WARNING. One noisy second can't trigger it.
 
-**Dataset:** Real Life Violence Situations (RLVS), 2,000 videos (Soliman et al., 2019). Split 70/15/15.
-**Results:** see `ml/artifacts/metrics.json` (CNN-only baseline vs CNN + Bi-LSTM).
+## Data and results
+| Dataset | What it is |
+|---|---|
+| RLVS (Soliman et al., 2019) | 2,000 clips, mostly phone/YouTube video |
+| SCFD (surveillance fight dataset) | real CCTV clips |
+| RWF-2000 | 2,000 real-world surveillance clips |
+
+**Model v4** (real CCTV oversampled 4× during training), tested on 857 unseen videos:
+
+| Test set | Accuracy |
+|---|---|
+| Overall | **84.6%** |
+| RLVS | 95.4% |
+| Real CCTV (pooled) | 71.6% |
+
+**Lesson learned:** the first model scored well on RLVS but failed on real CCTV. It had learned a shortcut (RLVS fights look like grainy CCTV, RLVS normal clips look like phone video). Adding real surveillance data fixed most of it, and the honest CCTV number is reported separately.
+
+## Tech stack
+TensorFlow / Keras · TFLite (ai-edge-litert) · OpenCV · FastAPI · Docker · React · Vite · Tailwind · Recharts · Supabase · Hugging Face Hub · Render · Vercel
 
 ## Project structure
 ```
 safewatch/
-├── ml/          training pipeline (download → features → train)
-├── backend/     FastAPI API that serves the model
-├── frontend/    React web app (step 3)
-├── notebooks/   original Google Colab notebook
-└── samples/     test video
+├── ml/          data download, feature extraction, training, TFLite export
+├── backend/     FastAPI API (full and lite modes), Dockerfile.render, tests
+├── frontend/    React web app
+├── notebooks/   original Colab notebook
+└── render.yaml  one-click Render deploy
 ```
 
-## Run locally (Windows, VS Code)
-```bash
-# Backend
-cd backend
-python -m venv venv
-venv\Scripts\activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload
-# open http://127.0.0.1:8000/docs
+## Run locally (Windows)
+```powershell
+# backend (full model, needs Python 3.10–3.13)
+cd ml;  python -m venv venv;  .\venv\Scripts\python.exe -m pip install -r requirements.txt
+cd ..\backend;  ..\ml\venv\Scripts\python.exe -m pip install -r requirements.txt
+..\ml\venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+
+# frontend (new terminal)
+cd frontend;  npm.cmd install;  npm.cmd run dev
 ```
 
 ## API
-| Method | Endpoint | Description |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | API and model status |
-| GET | `/api/config` | Alarm thresholds |
-| POST | `/api/analyze` | Upload a video → timeline, verdict, incidents with snapshots |
-| GET | `/api/alarm.wav` | Siren sound |
+| GET | `/health` | model status |
+| GET | `/api/config` | thresholds used by the alarm rule |
+| POST | `/api/analyze` | upload a video, get verdict + timeline |
+| POST | `/api/live` | send 2–64 webcam frames, get a score |
 
-## Tech stack
-TensorFlow · Keras · MobileNetV2 · Bi-LSTM · YAMNet · OpenCV · FastAPI · Docker · React · Vercel · Hugging Face Spaces
+## Limitations
+- Real CCTV accuracy (71.6%) is lower than on the RLVS benchmark; crowded night scenes can cause false alarms.
+- The free cloud server runs video only (no audio), clips up to 30 MB / 60 seconds.
 
-## Roadmap
-- [x] Training pipeline as scripts
-- [x] REST API
-- [ ] React frontend (upload + live webcam)
-- [ ] Incident database + login (Supabase)
-- [ ] Grad-CAM explainability heatmaps
-- [ ] CI/CD with GitHub Actions
+## Author
+Erkichedu Ranjith Kumar · [GitHub](https://github.com/Ranjith0805)
